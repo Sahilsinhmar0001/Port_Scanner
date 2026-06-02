@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Port Scanner</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}">
+  </head>
+  <body>
+    <div class="container py-4">
+      <div class="row mb-3">
+        <div class="col">
+          <h1 class="h3">Simple Port Scanner</h1>
+          <p class="text-muted">TCP connect scan. Only scan systems you own or have permission to test.</p>
+        </div>
+      </div>
+
+      <div class="row">
+        <div class="col-md-6">
+          <div class="card mb-3">
+            <div class="card-body">
+              <form id="scanForm" class="row g-2">
+                <div class="col-12">
+                  <label class="form-label">Target</label>
+                  <input id="target" class="form-control" name="target" placeholder="127.0.0.1 or example.com" required />
+                </div>
+                <div class="col-12">
+                  <label class="form-label">Ports</label>
+                  <input id="ports" class="form-control" name="ports" value="1-1024" />
+                  <div class="form-text">Examples: <code>1-1024</code> or <code>22,80,443</code></div>
+                </div>
+                <div class="col-6">
+                  <label class="form-label">Threads</label>
+                  <input id="threads" class="form-control" name="threads" type="number" value="100" min="1" />
+                </div>
+                <div class="col-6">
+                  <label class="form-label">Timeout (s)</label>
+                  <input id="timeout" class="form-control" name="timeout" type="number" step="0.1" value="0.5" />
+                </div>
+                <div class="col-12 d-flex gap-2 mt-2">
+                  <button id="startBtn" class="btn btn-primary" type="submit">Start Scan</button>
+                  <button id="downloadBtn" class="btn btn-outline-secondary" type="button" disabled>Download CSV</button>
+                  <div id="spinner" class="spinner-border text-primary ms-auto" role="status" style="display:none" aria-hidden="true"></div>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+
+        <div class="col-md-6">
+          <div class="card">
+            <div class="card-body">
+              <h5 class="card-title">Results <small id="summary" class="text-muted"></small></h5>
+              <div id="status" class="mb-2">Idle</div>
+              <div class="table-responsive">
+                <table id="resultsTable" class="table table-sm table-striped" style="display:none">
+                  <thead><tr><th>Port</th><th>Service</th></tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <pre id="output" style="display:none" class="mt-2 bg-light p-2"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      const form = document.getElementById('scanForm');
+      const status = document.getElementById('status');
+      const output = document.getElementById('output');
+      const startBtn = document.getElementById('startBtn');
+      const downloadBtn = document.getElementById('downloadBtn');
+      const spinner = document.getElementById('spinner');
+      const resultsTable = document.getElementById('resultsTable');
+      const tbody = resultsTable.querySelector('tbody');
+      const summary = document.getElementById('summary');
+
+      let lastResults = [];
+
+      function setBusy(b) {
+        startBtn.disabled = b;
+        downloadBtn.disabled = b || lastResults.length === 0;
+        spinner.style.display = b ? 'inline-block' : 'none';
+      }
+
+      function renderResults(list) {
+        lastResults = list;
+        tbody.innerHTML = '';
+        if (list.length === 0) {
+          resultsTable.style.display = 'none';
+          output.style.display = 'block';
+          output.textContent = 'No open TCP ports found (in the scanned range).';
+          summary.textContent = '';
+        } else {
+          resultsTable.style.display = 'table';
+          output.style.display = 'none';
+          list.forEach(o => {
+            const tr = document.createElement('tr');
+            const p = document.createElement('td'); p.textContent = o.port;
+            const s = document.createElement('td'); s.textContent = o.service || '-';
+            tr.appendChild(p); tr.appendChild(s);
+            tbody.appendChild(tr);
+          });
+          summary.textContent = `(${list.length} open)`;
+        }
+        downloadBtn.disabled = list.length === 0;
+      }
+
+      function downloadCSV() {
+        if (!lastResults.length) return;
+        const rows = [['port','service'], ...lastResults.map(r => [r.port, r.service || ''])];
+        const csv = rows.map(r => r.map(String).map(v => '"' + v.replace(/"/g,'""') + '"').join(',')).join('\n');
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = 'scan_results.csv'; document.body.appendChild(a); a.click(); a.remove();
+        URL.revokeObjectURL(url);
+      }
+
+      downloadBtn.addEventListener('click', downloadCSV);
+
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        tbody.innerHTML = '';
+        output.textContent = '';
+        summary.textContent = '';
+        renderResults([]);
+        setBusy(true);
+        status.textContent = 'Scanning...';
+
+        const payload = {
+          target: document.getElementById('target').value.trim(),
+          ports: document.getElementById('ports').value.trim(),
+          threads: Number(document.getElementById('threads').value),
+          timeout: Number(document.getElementById('timeout').value),
+        };
+
+        const started = Date.now();
+        try {
+          const resp = await fetch('/scan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json();
+          if (data.status === 'ok') {
+            renderResults(data.open);
+            const elapsed = ((Date.now() - started) / 1000).toFixed(2);
+            status.textContent = `Done in ${elapsed}s`;
+          } else {
+            status.textContent = 'Error';
+            output.style.display = 'block';
+            output.textContent = data.error || 'Unknown error';
+          }
+        } catch (err) {
+          status.textContent = 'Error';
+          output.style.display = 'block';
+          output.textContent = String(err);
+        } finally {
+          setBusy(false);
+        }
+      });
+    </script>
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+  </body>
+</html>
